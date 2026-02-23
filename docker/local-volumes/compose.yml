@@ -1,0 +1,19 @@
+volumes:
+  jellyfin_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /media/data/library
+  streaming_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /media/data
+  media_downloads:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /media/data/downloads

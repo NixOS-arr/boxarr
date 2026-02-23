@@ -1,0 +1,17 @@
+# Set VOLUME_TYPE to "nas" in your .env if using NAS for volumes.
+include:
+  - docker/${VOLUME_TYPE:-local}-volumes/compose.yml
+
+# TODO: Draw the rest of the owl
+
+volumes:
+  jellyfin_transcode:
+    driver_opts:
+      type: tmpfs
+      o: "nodev,nosuid,noexec,nodiratime,size=32G"
+      device: /media/transcode-cache
+  tmp_cache:
+    driver_opts:
+      type: tmpfs
+      o: "nodev,nosuid,noexec,nodiratime,size=32G"
+      device: /media/tmp-cache
