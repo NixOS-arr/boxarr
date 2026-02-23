@@ -1,0 +1,6 @@
+[[roles]]
+name = "status-check"
+routes = ["GET /v1/publicip/ip"]
+auth = "basic"
+username = "{{ TODO }}"
+password = "{{ TODO }}"
