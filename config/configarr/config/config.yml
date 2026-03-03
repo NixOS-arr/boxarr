@@ -1,0 +1,9 @@
+sonarr:
+  instance1:
+    base_url: !env SONARR_URL
+    api_key: !env SONARR_API_KEY
+
+radarr:
+  instance1:
+    base_url: !env RADARR_URL
+    api_key: !env RADARR_API_KEY

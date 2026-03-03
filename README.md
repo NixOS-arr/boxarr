@@ -40,3 +40,9 @@ And in your configuration add:
   ];
 }
 ```
+
+## Generating Secrets
+
+For sonarr and radarr API Keys, they use the C# NewGuid method for generating, removing the hyphens.
+
+An equivalent would be to generate a 32 character alphanumeric password with your password manager.
