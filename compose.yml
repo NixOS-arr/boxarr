@@ -2,7 +2,390 @@
 include:
   - docker/${VOLUME_TYPE:-local}-volumes/compose.yml
 
-# TODO: Draw the rest of the owl
+networks:
+  boxarr:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${BOXARR_SUBNET:?Please set BOXARR_SUBNET}
+    driver_opts:
+      com.docker.network.bridge.name: boxarr
+  nginx_reverse_proxy:
+    external: true
+
+services:
+  #########################
+  ## Internet Connection ##
+  #########################
+  gluetun:
+    image: qmcgaw/gluetun:latest
+    container_name: gluetun
+    networks:
+      boxarr:
+        ipv4_address: ${BOXARR_GLUETUN_STATIC_IP:?Please set BOXARR_GLUETUN_STATIC_IP}
+      nginx_reverse_proxy: null
+    cap_add:
+      - NET_ADMIN
+    environment:
+      PUID: 1000
+      PGID: 1000
+      DOT_PROVIDERS: ${GLUETUN_DOT_PROVIDER:-cloudflare}
+      DNS_ADDRESS: ${GLUETUN_DNS_ADDRESS:-127.0.0.1}
+      VPN_SERVICE_PROVIDER: ${VPN_PROVIDER:-protonvpn}
+      VPN_TYPE: ${VPN_TYPE:-wireguard}
+      WIREGUARD_PRIVATE_KEY: ${WIREGUARD_KEY:?Please set WIREGUARD_KEY}
+      SERVER_COUNTRIES: ${VPN_COUNTRY:-United States}
+      OPENVPN_PROTOCOL: ${OPENVPN_PROTOCOL:-udp}
+      OPENVPN_MSSFIX: ${OPENVPN_MSSFIX:-1292}
+      OPENVPN_USER: ${OPENVPN_USER:?Please set OPENVPN_USER}
+      OPENVPN_PASSWORD: ${OPENVPN_PASSWORD:?Please set OPENVPN_PASSWORD}
+      SECURE_CORE_ONLY: on
+      HTTP_CONTROL_SERVER_ADDRESS: ":8087"
+      BLOCK_SURVEILLANCE: on
+      BLOCK_ADS: on
+      FIREWALL_OUTBOUND_SUBNETS: ${FIREWALL_OUTBOUND_SUBNETS:?Please set FIREWALL_OUTBOUND_SUBNETS}
+      TZ: ${TZ:-America/Los_Angeles}
+      UPDATER_PERIOD: ${VPN_UPDATER_PERIOD:-168h} # Update every week
+    volumes:
+      - ./config/gluetun:/gluetun
+      - ./config/gluetun/auth:/gluetun/auth # Isn't this redundant with the above mount? Remove?
+      - tmp_cache:/tmp
+    # Reverse Proxy means we don't need to expose these ports to the host, but leaving here for reference if needed in the future
+    # ports:
+    #   - ${GLUETON_API_PORT:-8087}:8087 # Gluetun HTTP API
+    #   - ${SABNZBD_PORT:-8086}:8080 # SABnzbd HTTP Interface
+    #   - ${QBITTORRENT_UI_PORT:-8085}:${QBITTORRENT_UI_PORT:-8085}/tcp # qBittorrent HTTP Interface
+    #   - ${RADARR_PORT:-7878}:7878 # Radarr HTTP Interface and API
+    #   - ${SONARR_PORT:-8989}:8989 # Sonarr HTTP Interface and API
+    #   - ${PROWLARR_PORT:-9696}:9696 # Prowlarr HTTP Interface and API
+    #   - ${FLARESOLVERR_PROXY_PORT:-8191}:8191 # Flaresolverr proxy
+    #   # - ${JELLYSEERR_PORT:-5055}:5055 # Jellyseerr HTTP Interface
+    #   - ${BAZARR_UI_PORT:-6767}:6767 # Bazarr HTTP Interface
+    #   - ${HOMEARR_UI_PORT:-7575}:7575 # Homearr HTTP Interface
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-file: "5"   # number of files or file count
+        max-size: "10m" # file size
+
+  #######################
+  ## Download Managers ##
+  #######################
+  # Configuration sync
+  configarr:
+    image: configarr/configarr:latest
+    container_name: configarr
+    #user: 1000:1000 # Optional, defaults to root:root
+    environment:
+      TZ: '${TZ:-America/Los_Angeles}'
+    volumes:
+      - ./config/configarr/config:/app/config # Contains the config.yml and secrets.yml
+      - ./config/configarr/repos:/app/repos # Cache repositories
+      - ./config/configarr/custom/formats:/app/cfs # Optional if custom formats locally provided
+      - ./config/configarr/custom/templates:/app/templates # Optional if custom templates
+    # restart: "no" # optional make sure this is set to no or removed. Default is no
+  # Subtitles
+  bazarr:
+    image: lscr.io/linuxserver/bazarr:latest
+    container_name: bazarr
+    environment:
+      PUID: 1000
+      PGID: 1000
+      TZ: '${TZ:-America/Los_Angeles}'
+    volumes:
+      - tmp_cache:/tmp
+      - ./config/bazarr/:/config
+      - jellyfin_data:/library
+    network_mode: service:gluetun
+    logging:
+      driver: "json-file"
+      options:
+        max-file: "5"   # number of files or file count
+        max-size: "10m" # file size
+    restart: unless-stopped
+    # depends_on:
+    #   gluetun:
+    #     condition: service_healthy
+  # Indexer
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    environment:
+      PUID: 1000
+      PGID: 1000
+      TZ: '${TZ:-America/Los_Angeles}'
+    volumes:
+      - ./config/prowlarr:/config
+    network_mode: service:gluetun
+    logging:
+      driver: "json-file"
+      options:
+        max-file: "5"   # number of files or file count
+        max-size: "10m" # file size
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:${PROWLARR_PORT:-9696}/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    # depends_on:
+    #   gluetun:
+    #     condition: service_healthy
+    #   flaresolverr:
+    #     condition: service_healthy
+  # Shows
+  sonarr:
+    image: ghcr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    network_mode: service:gluetun
+    environment:
+      PUID: 1000
+      PGID: 1000
+      TZ: '${TZ:-America/Los_Angeles}'
+      DOCKER_MODS: 'linuxserver/mods:radarr-striptracks'
+    volumes:
+      - ./config/sonarr:/config
+      - streaming_data:/data
+      # - plex_media:/plex
+      # - /media/ramcache:/config/temp
+      - ./config/sonarr/extended/custom-services:/custom-services.d
+      - ./config/sonarr/extended/custom-cont-int:/custom-cont-init.d
+      # ORIGINAL VOLUMES
+      # - ~/docker/config/sonarr:/config
+      # - /media/library/jellyfin/tv:/tv
+      # - /media/downloads:/downloads
+      # - /media/ramcache:/config/temp
+      # - ~/docker/config/sonarr/extended/custom-services:/custom-services.d
+      # - ~/docker/config/sonarr/extended/custom-cont-init:/custom-cont-init.d
+    logging:
+      driver: "json-file"
+      options:
+        max-file: "5"   # number of files or file count
+        max-size: "10m" # file size
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:${SONARR_PORT:-8989}/login"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    # depends_on:
+    #   gluetun:
+    #     condition: service_healthy
+    #   prowlarr:
+    #     condition: service_healthy
+  # Movies
+  radarr:
+    image: ghcr.io/linuxserver/radarr:latest
+    container_name: radarr
+    network_mode: service:gluetun
+    environment:
+      PUID: 1000
+      PGID: 1000
+      TZ: '${TZ:-America/Los_Angeles}'
+      DOCKER_MODS: 'linuxserver/mods:radarr-striptracks'
+    volumes:
+      - ./config/radarr:/config
+      - streaming_data:/data
+      # - plex_media:/plex
+      # - /media/ramcache:/config/temp
+      - ./config/radarr/extended/custom-services:/custom-services.d
+      - ./config/radarr/extended/custom-cont-int:/custom-cont-init.d
+    logging:
+      driver: "json-file"
+      options:
+        max-file: "5"   # number of files or file count
+        max-size: "10m" # file size
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:${RADARR_PORT:-7878}/login"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    # depends_on:
+    #   gluetun:
+    #     condition: service_healthy
+    #   prowlarr:
+    #     condition: service_healthy
+  # Captcha Solver
+  flaresolverr:
+    # DockerHub mirror flaresolverr/flaresolverr:latest
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: flaresolverr
+    environment:
+      PUID: 1000
+      PGID: 1000
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_HTML: ${LOG_HTML:-false}
+      CAPTCHA_SOLVER: ${CAPTCHA_SOLVER:-none}
+      TZ: '${TZ:-America/Los_Angeles}'
+    network_mode: service:gluetun
+    logging:
+      driver: "json-file"
+      options:
+        max-file: "5"   # number of files or file count
+        max-size: "10m" # file size
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:${FLARESOLVERR_PORT:-8191}/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    # depends_on:
+    #   gluetun:
+    #     condition: service_healthy
+
+  #######################
+  ## Fetching Services ##
+  #######################
+  qbittorrent:
+    image: ghcr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    network_mode: service:gluetun
+    environment:
+      PUID: 1000
+      PGID: 1000
+      TZ: '${TZ:-America/Los_Angeles}'
+      UMASK: 022
+      WEBUI_PORT: ${QBITTORRENT_UI_PORT:-8085}
+    volumes:
+      - ./config/qbittorrent:/config
+      - media_downloads:/downloads
+    logging:
+      driver: "json-file"
+      options:
+        max-file: "5"   # number of files or file count
+        max-size: "10m" # file size
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:${QBITTORRENT_UI_PORT:-8085}/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    # depends_on:
+    #   gluetun:
+    #     condition: service_healthy
+  sabnzbd:
+    image: lscr.io/linuxserver/sabnzbd:latest
+    container_name: sabnzbd
+    network_mode: service:gluetun
+    environment:
+      PUID: 1000
+      PGID: 1000
+      TZ: '${TZ:-America/Los_Angeles}'
+    volumes:
+      - ./config/sabnzbd:/config
+      - media_downloads:/downloads
+    logging:
+      driver: "json-file"
+      options:
+        max-file: "5"   # number of files or file count
+        max-size: "10m" # file size
+    restart: unless-stopped
+    # depends_on:
+    #   gluetun:
+    #     condition: service_healthy
+
+  #####################
+  ## User Interfaces ##
+  #####################
+  jellyfin:
+    image: ghcr.io/linuxserver/jellyfin:latest
+    container_name: jellyfin
+    networks:
+      boxarr:
+        ipv4_address: ${BOXARR_JELLYFIN_STATIC_IP:?Please set BOXARR_JELLYFIN_STATIC_IP}
+      nginx_reverse_proxy: null
+    environment:
+      PUID: 1000
+      PGID: 1000
+      TZ: '${TZ:-America/Los_Angeles}'
+      DOCKER_MODS: 'ghcr.io/jumoog/intro-skipper'
+    volumes:
+      - ./config/jellyfin:/config
+      - jellyfin_transcode:/media/transcode-cache
+      - jellyfin_data:/media
+    # Reverse Proxy means we don't need to expose these ports to the host, but leaving here for reference if needed in the future
+    # ports:
+    #   - ${JELLYFIN_HTTP_PORT:-8096}:8096/tcp
+    #   - ${JELLYFIN_HTTPS_PORT:-8920}:8920/tcp
+    # devices:
+    #   - /dev/dri/renderD128:/dev/dri/renderD128
+    logging:
+      driver: "json-file"
+      options:
+        max-file: "5"   # number of files or file count
+        max-size: "10m" # file size
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:${JELLYFIN_HTTP_PORT:-8096}/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    # depends_on:
+    #   gluetun:
+    #     condition: service_healthy
+  homarr:
+    container_name: homarr
+    image: ghcr.io/homarr-labs/homarr:latest
+    restart: unless-stopped
+    network_mode: service:gluetun
+    environment:
+      SECRET_ENCRYPTION_KEY: ${HOMARR_SECRET_KEY:?Please set HOMARR_SECRET_KEY}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock # Optional, only if you want docker integration
+      - ./config/homarr/appdata:/appdata
+      # Legacy mounts (remove once homarr v1 confirmed working)
+      # - ./config/homarr/configs:/app/data/configs
+      # - ./config/homarr/icons:/app/public/icons
+      # - ./config/homarr/data:/data
+      - tmp_cache:/tmp
+    logging:
+      driver: "json-file"
+      options:
+        max-file: "5"   # number of files or file count
+        max-size: "10m" # file size
+    # depends_on:
+    #   gluetun:
+    #     condition: service_healthy
+  jellyseerr:
+    image: fallenbagel/jellyseerr:latest
+    container_name: jellyseerr
+    environment:
+      #PUID: 1000
+      #PGID: 1000
+      LOG_LEVEL: info
+      TZ: '${TZ:-America/Los_Angeles}'
+      forceIpv4First: true
+    # network_mode: service:gluetun
+    networks:
+      boxarr:
+        ipv4_address: ${BOXARR_JELLYSEERR_STATIC_IP:?Please set BOXARR_JELLYSEERR_STATIC_IP}
+      nginx_reverse_proxy: null
+    # Reverse Proxy means we don't need to expose these ports to the host, but leaving here for reference if needed in the future
+    # ports:
+    #   - ${JELLYSEERR_PORT:-5055}:5055 # Jellyseerr HTTP Interface
+    volumes:
+      - ./config/jellyseerr:/app/config
+    logging:
+      driver: "json-file"
+      options:
+        max-file: "5"   # number of files or file count
+        max-size: "10m" # file size
+    restart: unless-stopped
+    # depends_on:
+    #   gluetun:
+    #     condition: service_healthy
+    #   radarr:
+    #     condition: service_healthy
+    #   sonarr:
+    #     condition: service_healthy
 
 volumes:
   jellyfin_transcode:
